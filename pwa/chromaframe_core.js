@@ -474,27 +474,19 @@ function rgbToYCbCr(r, g, b) {
 const SYNC_YCC = SYNC_COLORS.map(([r, g, b]) => rgbToYCbCr(r, g, b));
 
 /**
- * Solve 3x3 homography mapping normalized grid coords (u, v) in [0..W]x[0..H]
- * to image pixel coords (px, py) given 4 corner points [TL, TR, BR, BL].
+ * Solve 3x3 homography mapping 4 grid-space points `srcPts` to 4 image-pixel points `dstPts`.
  */
-export function computeHomography(W, H, corners) {
-  const src = [
-    [0, 0],
-    [W, 0],
-    [W, H],
-    [0, H],
-  ];
+export function computeHomographyPts(srcPts, dstPts) {
   const A = [];
   const b = [];
   for (let i = 0; i < 4; i++) {
-    const [x, y] = src[i];
-    const [u, v] = corners[i];
+    const [x, y] = srcPts[i];
+    const [u, v] = dstPts[i];
     A.push([x, y, 1, 0, 0, 0, -u * x, -u * y]);
     b.push(u);
     A.push([0, 0, 0, x, y, 1, -v * x, -v * y]);
     b.push(v);
   }
-  // Gaussian elimination (8x8)
   const n = 8;
   for (let i = 0; i < n; i++) {
     let maxR = i;
@@ -515,6 +507,17 @@ export function computeHomography(W, H, corners) {
     }
   }
   return [b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7], 1];
+}
+
+export function computeHomography(W, H, corners, areFiducialCenters = false) {
+  const inset = areFiducialCenters ? 3.0 : 0.0;
+  const src = [
+    [inset, inset],
+    [W - inset, inset],
+    [W - inset, H - inset],
+    [inset, H - inset],
+  ];
+  return computeHomographyPts(src, corners);
 }
 
 function sampleRGB(rgba, imgW, imgH, gx, gy, Hmat) {
@@ -545,13 +548,14 @@ function sampleCellYCC(rgba, imgW, imgH, cx, cy, Hmat) {
 }
 
 /**
- * Decode a ChromaFrame directly from an RGBA ImageData buffer given the 4 active-grid
- * corner coordinates [TL, TR, BR, BL] in image pixels.
+ * Decode a ChromaFrame directly from an RGBA ImageData buffer given 4 corner points
+ * [TL, TR, BR, BL] in image pixels. If `areFiducialCenters` is true, corners represent
+ * the centers of the 4 6x6 fiducials at grid coords (3,3), (W-3,3), (W-3,H-3), (3,H-3).
  */
-export function decodeFrameFromRGBA(rgba, imgW, imgH, modeId, corners) {
+export function decodeFrameFromRGBA(rgba, imgW, imgH, modeId, corners, areFiducialCenters = false) {
   const cfg = MODES[modeId];
   const { gridW: W, gridH: H } = cfg;
-  const Hmat = computeHomography(W, H, corners);
+  const Hmat = computeHomography(W, H, corners, areFiducialCenters);
   if (!Hmat) return { status: "homography_fail" };
 
   // 1. S1 vs S2 Rolling-Shutter Tear Check
@@ -673,74 +677,175 @@ export function decodeFrameFromRGBA(rgba, imgW, imgH, modeId, corners) {
 }
 
 /**
- * Automatic 4-corner fiducial detector for ChromaFrame 16:9 barcodes.
- * Searches the 4 quadrants of the camera frame for the 6x6 concentric white/black
- * fiducial targets surrounded by the dark quiet zone, returning refined outer corners
- * [TL, TR, BR, BL] in pixel coordinates (or null if not all 4 corners are locked).
+ * QR-style 1D ratio-scan fiducial detector for ChromaFrame's 4 corner targets:
+ *   - TL (6x6): 1W : 1B : 2W : 1B : 1W
+ *   - TR, BR, BL (6x6): 1W : 4B : 1W
+ *
+ * Returns { centers: [TL, TR, BR, BL] | null, found: [tl, tr, br, bl] } where each
+ * detected fiducial is [cx, cy] in image pixel coordinates (exact grid (3,3), (W-3,3), etc.).
  */
 export function detectFiducialCorners(rgba, imgW, imgH) {
-  const step = imgW >= 1280 ? 2 : 1;
-  const sw = Math.floor(imgW / step);
-  const sh = Math.floor(imgH / step);
-
-  // Build downscaled luma buffer and compute adaptive threshold
-  const luma = new Uint8Array(sw * sh);
-  let sum = 0;
-  for (let y = 0; y < sh; y++) {
-    const rowOff = y * step * imgW;
-    const dstOff = y * sw;
-    for (let x = 0; x < sw; x++) {
-      const idx = (rowOff + x * step) * 4;
-      const v = (77 * rgba[idx] + 150 * rgba[idx + 1] + 29 * rgba[idx + 2]) >>> 8;
-      luma[dstOff + x] = v;
-      sum += v;
-    }
+  const luma = new Uint8Array(imgW * imgH);
+  for (let i = 0, p = 0; i < luma.length; i++, p += 4) {
+    luma[i] = (77 * rgba[p] + 150 * rgba[p + 1] + 29 * rgba[p + 2]) >>> 8;
   }
-  const thresh = Math.max(55, Math.min(180, (sum / (sw * sh)) * 0.85));
 
-  // Locate bright-pixel bounding extremes in each quadrant (the 4 outer fiducial corners
-  // are the extreme bright points surrounded by the dark quiet zone).
-  const halfX = sw >> 1;
-  const halfY = sh >> 1;
+  const halfX = imgW >> 1;
+  const halfY = imgH >> 1;
 
-  function findCorner(x0, x1, y0, y1, scoreFn) {
-    let bestScore = -1e18;
-    let bx = -1, by = -1;
-    // Require a small 3x3 bright patch so isolated glare pixels are ignored
-    for (let y = y0 + 2; y < y1 - 2; y++) {
-      const ro = y * sw;
-      for (let x = x0 + 2; x < x1 - 2; x++) {
-        if (luma[ro + x] > thresh && luma[ro + x + 1] > thresh && luma[ro + sw + x] > thresh) {
-          const sc = scoreFn(x, y);
-          if (sc > bestScore) {
-            bestScore = sc;
-            bx = x;
-            by = y;
+  function localThresh(x0, x1, y0, y1) {
+    let mn = 255, mx = 0;
+    for (let y = y0; y < y1; y += 6) {
+      const ro = y * imgW;
+      for (let x = x0; x < x1; x += 6) {
+        const v = luma[ro + x];
+        if (v < mn) mn = v;
+        if (v > mx) mx = v;
+      }
+    }
+    return mx - mn < 35 ? -1 : (mn + mx) * 0.48;
+  }
+
+  function verifyVertical(cx, yHint, totW, thresh, isTL) {
+    const r = Math.min(imgH - 1, Math.round(totW * 1.1));
+    const yStart = Math.max(0, yHint - r);
+    const yEnd = Math.min(imgH - 1, yHint + r);
+    const runs = [];
+    let curVal = luma[yStart * imgW + cx] > thresh ? 1 : 0;
+    let curStart = yStart;
+    for (let y = yStart + 1; y <= yEnd; y++) {
+      const v = luma[y * imgW + cx] > thresh ? 1 : 0;
+      if (v !== curVal) {
+        runs.push([curVal, curStart, y - curStart]);
+        curVal = v;
+        curStart = y;
+      }
+    }
+    runs.push([curVal, curStart, yEnd - curStart + 1]);
+
+    if (isTL) {
+      for (let i = 0; i + 4 < runs.length; i++) {
+        if (runs[i][0] === 1 && runs[i + 1][0] === 0 && runs[i + 2][0] === 1 && runs[i + 3][0] === 0 && runs[i + 4][0] === 1) {
+          const w1 = runs[i][2], b1 = runs[i + 1][2], wc = runs[i + 2][2], b2 = runs[i + 3][2], w2 = runs[i + 4][2];
+          const tot = w1 + b1 + wc + b2 + w2;
+          if (tot < totW * 0.6 || tot > totW * 1.6) continue;
+          const u = tot / 6.0;
+          if (w1 > 0.3 * u && w1 < 2.2 * u && b1 > 0.3 * u && b1 < 2.2 * u &&
+              wc > 0.8 * u && wc < 3.6 * u && b2 > 0.3 * u && b2 < 2.2 * u &&
+              w2 > 0.3 * u && w2 < 2.2 * u) {
+            return runs[i][1] + tot * 0.5;
+          }
+        }
+      }
+    } else {
+      for (let i = 0; i + 2 < runs.length; i++) {
+        if (runs[i][0] === 1 && runs[i + 1][0] === 0 && runs[i + 2][0] === 1) {
+          const w1 = runs[i][2], b = runs[i + 1][2], w2 = runs[i + 2][2];
+          const tot = w1 + b + w2;
+          if (tot < totW * 0.6 || tot > totW * 1.6) continue;
+          const u = tot / 6.0;
+          if (w1 > 0.3 * u && w1 < 2.3 * u && w2 > 0.3 * u && w2 < 2.3 * u && b > 2.2 * u && b < 5.2 * u) {
+            return runs[i][1] + tot * 0.5;
           }
         }
       }
     }
-    if (bx < 0) return null;
-    return [bx * step, by * step];
+    return -1;
   }
 
-  const tl = findCorner(4, halfX, 4, halfY, (x, y) => -(x + y));
-  const tr = findCorner(halfX, sw - 4, 4, halfY, (x, y) => x - y);
-  const br = findCorner(halfX, sw - 4, halfY, sh - 4, (x, y) => x + y);
-  const bl = findCorner(4, halfX, halfY, sh - 4, (x, y) => -x + y);
+  function findInQuad(x0, x1, y0, y1, isTL) {
+    const thresh = localThresh(x0, x1, y0, y1);
+    if (thresh < 0) return null;
+    const minTot = Math.max(12, Math.floor(imgW * 0.015));
+    const maxTot = Math.floor(imgW * 0.14);
+    const hits = [];
 
-  if (!tl || !tr || !br || !bl) return null;
+    for (let y = y0; y < y1; y += 2) {
+      const ro = y * imgW;
+      const runs = [];
+      let curVal = luma[ro + x0] > thresh ? 1 : 0;
+      let curStart = x0;
+      for (let x = x0 + 1; x < x1; x++) {
+        const v = luma[ro + x] > thresh ? 1 : 0;
+        if (v !== curVal) {
+          runs.push([curVal, curStart, x - curStart]);
+          curVal = v;
+          curStart = x;
+        }
+      }
+      runs.push([curVal, curStart, x1 - curStart]);
 
-  // Basic geometric sanity check (must form a wide roughly-16:9 quad)
+      if (isTL) {
+        for (let i = 0; i + 4 < runs.length; i++) {
+          if (runs[i][0] === 1 && runs[i + 1][0] === 0 && runs[i + 2][0] === 1 && runs[i + 3][0] === 0 && runs[i + 4][0] === 1) {
+            const w1 = runs[i][2], b1 = runs[i + 1][2], wc = runs[i + 2][2], b2 = runs[i + 3][2], w2 = runs[i + 4][2];
+            const tot = w1 + b1 + wc + b2 + w2;
+            if (tot < minTot || tot > maxTot) continue;
+            const u = tot / 6.0;
+            if (w1 > 0.3 * u && w1 < 2.2 * u && b1 > 0.3 * u && b1 < 2.2 * u &&
+                wc > 0.8 * u && wc < 3.6 * u && b2 > 0.3 * u && b2 < 2.2 * u &&
+                w2 > 0.3 * u && w2 < 2.2 * u) {
+              const cx = Math.round(runs[i][1] + tot * 0.5);
+              const cy = verifyVertical(cx, y, tot, thresh, true);
+              if (cy >= 0) hits.push([cx, cy, tot]);
+            }
+          }
+        }
+      } else {
+        for (let i = 0; i + 2 < runs.length; i++) {
+          if (runs[i][0] === 1 && runs[i + 1][0] === 0 && runs[i + 2][0] === 1) {
+            const w1 = runs[i][2], b = runs[i + 1][2], w2 = runs[i + 2][2];
+            const tot = w1 + b + w2;
+            if (tot < minTot || tot > maxTot) continue;
+            const u = tot / 6.0;
+            if (w1 > 0.3 * u && w1 < 2.3 * u && w2 > 0.3 * u && w2 < 2.3 * u && b > 2.2 * u && b < 5.2 * u) {
+              const cx = Math.round(runs[i][1] + tot * 0.5);
+              const cy = verifyVertical(cx, y, tot, thresh, false);
+              if (cy >= 0) hits.push([cx, cy, tot]);
+            }
+          }
+        }
+      }
+    }
+
+    if (hits.length === 0) return null;
+    // Cluster hits by proximity and pick the cluster with the most row confirmations
+    const clusters = [];
+    for (const h of hits) {
+      let placed = false;
+      for (const cl of clusters) {
+        if (Math.hypot(h[0] - cl.sx / cl.n, h[1] - cl.sy / cl.n) < h[2] * 0.6) {
+          cl.sx += h[0];
+          cl.sy += h[1];
+          cl.n++;
+          placed = true;
+          break;
+        }
+      }
+      if (!placed) clusters.push({ sx: h[0], sy: h[1], n: 1 });
+    }
+    clusters.sort((a, b) => b.n - a.n);
+    const best = clusters[0];
+    return [best.sx / best.n, best.sy / best.n];
+  }
+
+  const tl = findInQuad(0, halfX, 0, halfY, true);
+  const tr = findInQuad(halfX, imgW, 0, halfY, false);
+  const br = findInQuad(halfX, imgW, halfY, imgH, false);
+  const bl = findInQuad(0, halfX, halfY, imgH, false);
+  const found = [tl, tr, br, bl];
+
+  if (!tl || !tr || !br || !bl) {
+    return { centers: null, found };
+  }
+
   const topW = Math.hypot(tr[0] - tl[0], tr[1] - tl[1]);
   const botW = Math.hypot(br[0] - bl[0], br[1] - bl[1]);
   const leftH = Math.hypot(bl[0] - tl[0], bl[1] - tl[1]);
   const rightH = Math.hypot(br[0] - tr[0], br[1] - tr[1]);
-  if (topW < imgW * 0.25 || botW < imgW * 0.25 || leftH < imgH * 0.2 || rightH < imgH * 0.2) {
-    return null;
+  const aspect = ((topW + botW) * 0.5) / Math.max(1, (leftH + rightH) * 0.5);
+  if (topW < imgW * 0.2 || aspect < 1.1 || aspect > 2.6) {
+    return { centers: null, found };
   }
-  const aspect = ((topW + botW) * 0.5) / ((leftH + rightH) * 0.5);
-  if (aspect < 1.2 || aspect > 2.4) return null;
-
-  return [tl, tr, br, bl];
+  return { centers: [tl, tr, br, bl], found };
 }
