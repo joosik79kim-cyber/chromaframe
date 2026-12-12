@@ -41,13 +41,14 @@
     }
     #hudTop {
       position: absolute;
-      top: 12px;
-      left: 12px;
-      right: 12px;
+      top: max(10px, env(safe-area-inset-top));
+      left: 10px;
+      right: 10px;
       display: flex;
+      flex-wrap: wrap;
       justify-content: space-between;
       align-items: center;
-      gap: 8px;
+      gap: 6px;
       z-index: 10;
       pointer-events: none;
     }
@@ -57,12 +58,24 @@
       backdrop-filter: blur(8px);
       border: 1px solid rgba(255, 255, 255, 0.12);
       border-radius: 999px;
-      padding: 6px 14px;
-      font-size: 13px;
+      padding: 5px 10px;
+      font-size: 12px;
       font-weight: 600;
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 6px;
+      max-width: 100%;
+    }
+    #centerStart {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
+      z-index: 15;
+      padding: 16px 28px;
+      font-size: 17px;
+      border-radius: 14px;
+      box-shadow: 0 8px 28px rgba(0, 0, 0, 0.55);
     }
     select, button {
       background: #1e293b;
@@ -172,10 +185,11 @@
         </select>
       </div>
       <div class="pill">
-        <button id="startBtn" class="primary">Start Camera</button>
         <button id="resetBtn">Reset</button>
       </div>
     </div>
+
+    <button id="centerStart" class="primary">Start Camera</button>
 
     <div id="hudBottom">
       <div id="progressWrap">
@@ -222,7 +236,7 @@
     const wctx = workCanvas.getContext("2d", { willReadFrequently: true });
 
     const modeSelect = document.getElementById("modeSelect");
-    const startBtn = document.getElementById("startBtn");
+    const startBtn = document.getElementById("centerStart");
     const resetBtn = document.getElementById("resetBtn");
     const statusText = document.getElementById("statusText");
     const speedText = document.getElementById("speedText");
@@ -275,8 +289,7 @@
         video.srcObject = stream;
         await video.play();
         running = true;
-        startBtn.textContent = "Scanning...";
-        startBtn.disabled = true;
+        startBtn.style.display = "none";
         requestAnimationFrame(loop);
       } catch (err) {
         statusText.textContent = "Camera error (HTTPS required on mobile): " + err.message;
