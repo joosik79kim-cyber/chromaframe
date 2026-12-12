@@ -1,4 +1,4 @@
-const CACHE_NAME = "chromaframe-pwa-v2";
+const CACHE_NAME = "chromaframe-pwa-v3";
 const ASSETS = ["./", "./index.html", "./chromaframe_core.js", "./manifest.json"];
 
 self.addEventListener("install", (evt) => {
@@ -15,6 +15,15 @@ self.addEventListener("activate", (evt) => {
   self.clients.claim();
 });
 
+// Network-first when online (so updates appear immediately), offline cache fallback
 self.addEventListener("fetch", (evt) => {
-  evt.respondWith(caches.match(evt.request).then((res) => res || fetch(evt.request)));
+  evt.respondWith(
+    fetch(evt.request)
+      .then((res) => {
+        const clone = res.clone();
+        caches.open(CACHE_NAME).then((c) => c.put(evt.request, clone));
+        return res;
+      })
+      .catch(() => caches.match(evt.request))
+  );
 });
