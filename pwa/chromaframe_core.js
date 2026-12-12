@@ -510,7 +510,7 @@ export function computeHomographyPts(srcPts, dstPts) {
 }
 
 export function computeHomography(W, H, corners, areFiducialCenters = false) {
-  const inset = areFiducialCenters ? 3.0 : 0.0;
+  const inset = areFiducialCenters ? 2.5 : 0.0;
   const src = [
     [inset, inset],
     [W - inset, inset],
@@ -678,11 +678,11 @@ export function decodeFrameFromRGBA(rgba, imgW, imgH, modeId, corners, areFiduci
 
 /**
  * QR-style 1D ratio-scan fiducial detector for ChromaFrame's 4 corner targets:
- *   - TL (6x6): 1W : 1B : 2W : 1B : 1W
- *   - TR, BR, BL (6x6): 1W : 4B : 1W
+ * All 4 corners are identical 5x5 hollow white squares (1W : 3B : 1W) completely
+ * surrounded by a black moat (quiet zone outside + 1-cell black separator inside).
  *
  * Returns { centers: [TL, TR, BR, BL] | null, found: [tl, tr, br, bl] } where each
- * detected fiducial is [cx, cy] in image pixel coordinates (exact grid (3,3), (W-3,3), etc.).
+ * detected fiducial is [cx, cy] in image pixel coordinates (exact grid (2.5,2.5), etc.).
  */
 export function detectFiducialCorners(rgba, imgW, imgH) {
   const luma = new Uint8Array(imgW * imgH);
@@ -703,11 +703,11 @@ export function detectFiducialCorners(rgba, imgW, imgH) {
         if (v > mx) mx = v;
       }
     }
-    return mx - mn < 35 ? -1 : (mn + mx) * 0.48;
+    return mx - mn < 35 ? -1 : (mn + mx) * 0.46;
   }
 
-  function verifyVertical(cx, yHint, totW, thresh, isTL) {
-    const r = Math.min(imgH - 1, Math.round(totW * 1.1));
+  function verifyVertical(cx, yHint, totW, thresh) {
+    const r = Math.min(imgH - 1, Math.round(totW * 1.15));
     const yStart = Math.max(0, yHint - r);
     const yEnd = Math.min(imgH - 1, yHint + r);
     const runs = [];
@@ -723,40 +723,25 @@ export function detectFiducialCorners(rgba, imgW, imgH) {
     }
     runs.push([curVal, curStart, yEnd - curStart + 1]);
 
-    if (isTL) {
-      for (let i = 0; i + 4 < runs.length; i++) {
-        if (runs[i][0] === 1 && runs[i + 1][0] === 0 && runs[i + 2][0] === 1 && runs[i + 3][0] === 0 && runs[i + 4][0] === 1) {
-          const w1 = runs[i][2], b1 = runs[i + 1][2], wc = runs[i + 2][2], b2 = runs[i + 3][2], w2 = runs[i + 4][2];
-          const tot = w1 + b1 + wc + b2 + w2;
-          if (tot < totW * 0.6 || tot > totW * 1.6) continue;
-          const u = tot / 6.0;
-          if (w1 > 0.3 * u && w1 < 2.2 * u && b1 > 0.3 * u && b1 < 2.2 * u &&
-              wc > 0.8 * u && wc < 3.6 * u && b2 > 0.3 * u && b2 < 2.2 * u &&
-              w2 > 0.3 * u && w2 < 2.2 * u) {
-            return runs[i][1] + tot * 0.5;
-          }
-        }
-      }
-    } else {
-      for (let i = 0; i + 2 < runs.length; i++) {
-        if (runs[i][0] === 1 && runs[i + 1][0] === 0 && runs[i + 2][0] === 1) {
-          const w1 = runs[i][2], b = runs[i + 1][2], w2 = runs[i + 2][2];
-          const tot = w1 + b + w2;
-          if (tot < totW * 0.6 || tot > totW * 1.6) continue;
-          const u = tot / 6.0;
-          if (w1 > 0.3 * u && w1 < 2.3 * u && w2 > 0.3 * u && w2 < 2.3 * u && b > 2.2 * u && b < 5.2 * u) {
-            return runs[i][1] + tot * 0.5;
-          }
+    // Expect B-W-B-W-B where W:B:W ≈ 1:3:1 (tolerant to camera bloom)
+    for (let i = 1; i + 3 < runs.length; i++) {
+      if (runs[i - 1][0] === 0 && runs[i][0] === 1 && runs[i + 1][0] === 0 && runs[i + 2][0] === 1 && runs[i + 3][0] === 0) {
+        const w1 = runs[i][2], b = runs[i + 1][2], w2 = runs[i + 2][2];
+        const tot = w1 + b + w2;
+        if (tot < totW * 0.65 || tot > totW * 1.55) continue;
+        const u = tot / 5.0;
+        if (w1 > 0.35 * u && w1 < 2.2 * u && w2 > 0.35 * u && w2 < 2.2 * u && b > 1.5 * u && b < 4.2 * u) {
+          return runs[i][1] + tot * 0.5;
         }
       }
     }
     return -1;
   }
 
-  function findInQuad(x0, x1, y0, y1, isTL) {
+  function findInQuad(x0, x1, y0, y1) {
     const thresh = localThresh(x0, x1, y0, y1);
     if (thresh < 0) return null;
-    const minTot = Math.max(12, Math.floor(imgW * 0.015));
+    const minTot = Math.max(10, Math.floor(imgW * 0.012));
     const maxTot = Math.floor(imgW * 0.14);
     const hits = [];
 
@@ -775,41 +760,22 @@ export function detectFiducialCorners(rgba, imgW, imgH) {
       }
       runs.push([curVal, curStart, x1 - curStart]);
 
-      if (isTL) {
-        for (let i = 0; i + 4 < runs.length; i++) {
-          if (runs[i][0] === 1 && runs[i + 1][0] === 0 && runs[i + 2][0] === 1 && runs[i + 3][0] === 0 && runs[i + 4][0] === 1) {
-            const w1 = runs[i][2], b1 = runs[i + 1][2], wc = runs[i + 2][2], b2 = runs[i + 3][2], w2 = runs[i + 4][2];
-            const tot = w1 + b1 + wc + b2 + w2;
-            if (tot < minTot || tot > maxTot) continue;
-            const u = tot / 6.0;
-            if (w1 > 0.3 * u && w1 < 2.2 * u && b1 > 0.3 * u && b1 < 2.2 * u &&
-                wc > 0.8 * u && wc < 3.6 * u && b2 > 0.3 * u && b2 < 2.2 * u &&
-                w2 > 0.3 * u && w2 < 2.2 * u) {
-              const cx = Math.round(runs[i][1] + tot * 0.5);
-              const cy = verifyVertical(cx, y, tot, thresh, true);
-              if (cy >= 0) hits.push([cx, cy, tot]);
-            }
-          }
-        }
-      } else {
-        for (let i = 0; i + 2 < runs.length; i++) {
-          if (runs[i][0] === 1 && runs[i + 1][0] === 0 && runs[i + 2][0] === 1) {
-            const w1 = runs[i][2], b = runs[i + 1][2], w2 = runs[i + 2][2];
-            const tot = w1 + b + w2;
-            if (tot < minTot || tot > maxTot) continue;
-            const u = tot / 6.0;
-            if (w1 > 0.3 * u && w1 < 2.3 * u && w2 > 0.3 * u && w2 < 2.3 * u && b > 2.2 * u && b < 5.2 * u) {
-              const cx = Math.round(runs[i][1] + tot * 0.5);
-              const cy = verifyVertical(cx, y, tot, thresh, false);
-              if (cy >= 0) hits.push([cx, cy, tot]);
-            }
+      for (let i = 1; i + 3 < runs.length; i++) {
+        if (runs[i - 1][0] === 0 && runs[i][0] === 1 && runs[i + 1][0] === 0 && runs[i + 2][0] === 1 && runs[i + 3][0] === 0) {
+          const w1 = runs[i][2], b = runs[i + 1][2], w2 = runs[i + 2][2];
+          const tot = w1 + b + w2;
+          if (tot < minTot || tot > maxTot) continue;
+          const u = tot / 5.0;
+          if (w1 > 0.35 * u && w1 < 2.2 * u && w2 > 0.35 * u && w2 < 2.2 * u && b > 1.5 * u && b < 4.2 * u) {
+            const cx = Math.round(runs[i][1] + tot * 0.5);
+            const cy = verifyVertical(cx, y, tot, thresh);
+            if (cy >= 0) hits.push([cx, cy, tot]);
           }
         }
       }
     }
 
     if (hits.length === 0) return null;
-    // Cluster hits by proximity and pick the cluster with the most row confirmations
     const clusters = [];
     for (const h of hits) {
       let placed = false;
@@ -829,10 +795,10 @@ export function detectFiducialCorners(rgba, imgW, imgH) {
     return [best.sx / best.n, best.sy / best.n];
   }
 
-  const tl = findInQuad(0, halfX, 0, halfY, true);
-  const tr = findInQuad(halfX, imgW, 0, halfY, false);
-  const br = findInQuad(halfX, imgW, halfY, imgH, false);
-  const bl = findInQuad(0, halfX, halfY, imgH, false);
+  const tl = findInQuad(0, halfX, 0, halfY);
+  const tr = findInQuad(halfX, imgW, 0, halfY);
+  const br = findInQuad(halfX, imgW, halfY, imgH);
+  const bl = findInQuad(0, halfX, halfY, imgH);
   const found = [tl, tr, br, bl];
 
   if (!tl || !tr || !br || !bl) {

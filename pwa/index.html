@@ -177,11 +177,12 @@
 
     <div id="hudTop">
       <div class="pill">
-        <span>ChromaFrame</span>
+        <span>ChromaFrame v5</span>
         <select id="modeSelect">
-          <option value="2" selected>Fast (16-Col)</option>
+          <option value="0" selected>Auto Mode</option>
+          <option value="1">Safe (8-Col)</option>
+          <option value="2">Fast (16-Col)</option>
           <option value="3">Ultra (Notch)</option>
-          <option value="1">Balanced (8-Col)</option>
         </select>
       </div>
       <div class="pill">
@@ -250,21 +251,26 @@
 
     let running = false;
     let sessionId = null;
+    let activeModeId = 0;
     let fountain = null;
     let startTime = 0;
+    let loopCount = 0;
     let okFrames = 0;
     let tornFrames = 0;
+    let rsFailFrames = 0;
     let receivedFiles = [];
 
     function resetSession() {
       sessionId = null;
+      activeModeId = 0;
       fountain = null;
       startTime = 0;
       okFrames = 0;
       tornFrames = 0;
+      rsFailFrames = 0;
       barFill.style.width = "0%";
       speedText.textContent = "0.0 KB/s";
-      statusText.textContent = "Align 16:9 barcode inside the green frame";
+      statusText.textContent = "v5 Ready — point at the 4 white corner squares";
     }
 
     resetBtn.addEventListener("click", resetSession);
@@ -318,27 +324,49 @@
       ];
     }
 
-    function drawOverlay(vw, vh, corners, locked) {
+    function drawOverlay(vw, vh, guideCorners, det, locked) {
       if (overlay.width !== vw || overlay.height !== vh) {
         overlay.width = vw;
         overlay.height = vh;
       }
       octx.clearRect(0, 0, vw, vh);
-      const [tl, tr, br, bl] = corners;
-      octx.strokeStyle = locked ? "#10b981" : "#f59e0b";
-      octx.lineWidth = 4;
+
+      // Subtle dashed guide box
+      const [gtl, gtr, gbr, gbl] = guideCorners;
+      octx.save();
+      octx.setLineDash([10, 8]);
+      octx.strokeStyle = "rgba(255,255,255,0.28)";
+      octx.lineWidth = 2;
       octx.beginPath();
-      octx.moveTo(tl[0], tl[1]);
-      octx.lineTo(tr[0], tr[1]);
-      octx.lineTo(br[0], br[1]);
-      octx.lineTo(bl[0], bl[1]);
+      octx.moveTo(gtl[0], gtl[1]);
+      octx.lineTo(gtr[0], gtr[1]);
+      octx.lineTo(gbr[0], gbr[1]);
+      octx.lineTo(gbl[0], gbl[1]);
       octx.closePath();
       octx.stroke();
+      octx.restore();
 
-      // Corner markers
-      octx.fillStyle = locked ? "#10b981" : "#f59e0b";
-      for (const [cx, cy] of corners) {
-        octx.fillRect(cx - 8, cy - 8, 16, 16);
+      // Draw each detected fiducial center dot
+      for (const pt of det.found) {
+        if (!pt) continue;
+        octx.fillStyle = locked ? "#10b981" : "#f59e0b";
+        octx.beginPath();
+        octx.arc(pt[0], pt[1], 10, 0, Math.PI * 2);
+        octx.fill();
+      }
+
+      // Draw locked quad around the 4 detected fiducial centers
+      if (det.centers) {
+        const [tl, tr, br, bl] = det.centers;
+        octx.strokeStyle = locked ? "#10b981" : "#38bdf8";
+        octx.lineWidth = 4;
+        octx.beginPath();
+        octx.moveTo(tl[0], tl[1]);
+        octx.lineTo(tr[0], tr[1]);
+        octx.lineTo(br[0], br[1]);
+        octx.lineTo(bl[0], bl[1]);
+        octx.closePath();
+        octx.stroke();
       }
     }
 
@@ -380,52 +408,84 @@
     function loop() {
       if (!running) return;
       if (video.readyState >= 2 && !resultModal.classList.contains("open")) {
-        const vw = video.videoWidth;
-        const vh = video.videoHeight;
+        loopCount++;
+        const rawW = video.videoWidth;
+        const rawH = video.videoHeight;
+        const scale = rawW > 1280 ? 1280 / rawW : 1;
+        const vw = Math.round(rawW * scale);
+        const vh = Math.round(rawH * scale);
         if (workCanvas.width !== vw || workCanvas.height !== vh) {
           workCanvas.width = vw;
           workCanvas.height = vh;
         }
         wctx.drawImage(video, 0, 0, vw, vh);
         const imgData = wctx.getImageData(0, 0, vw, vh);
-        const modeId = parseInt(modeSelect.value, 10);
+        const selMode = parseInt(modeSelect.value, 10);
+        const guide = getGuideCorners(vw, vh);
 
-        // Try automatic 4-corner fiducial tracking first; fall back to guide box
-        const autoCorners = detectFiducialCorners(imgData.data, vw, vh);
-        let corners = autoCorners || getGuideCorners(vw, vh);
-        let res = decodeFrameFromRGBA(imgData.data, vw, vh, modeId, corners);
-        if (res.status !== "ok" && res.status !== "torn_frame" && autoCorners) {
-          corners = getGuideCorners(vw, vh);
-          res = decodeFrameFromRGBA(imgData.data, vw, vh, modeId, corners);
-        }
+        // QR-style 4-corner fiducial center lock
+        const det = detectFiducialCorners(imgData.data, vw, vh);
+        const foundCount = det.found.filter(Boolean).length;
 
-        if (res.status === "torn_frame") {
-          tornFrames++;
-          drawOverlay(vw, vh, corners, okFrames > 0);
-        } else if (res.status === "ok") {
-          const f = res.frame;
-          if (sessionId !== f.sessionId) {
-            sessionId = f.sessionId;
-            fountain = new FountainDecoder(f.totalBlocks, f.totalBytes, MODES[modeId].blockSize);
-            startTime = performance.now();
-            okFrames = 0;
-            tornFrames = 0;
-          }
-          okFrames++;
-          const done = fountain.addDroplet(f.dropletSeed, f.dropletData);
-          const pct = Math.round(fountain.progress * 100);
-          barFill.style.width = pct + "%";
-          const elapsedSec = Math.max(0.1, (performance.now() - startTime) / 1000);
-          const kbps = ((fountain.solved.size * MODES[modeId].blockSize) / 1024 / elapsedSec).toFixed(1);
-          speedText.textContent = `${kbps} KB/s`;
-          statusText.textContent = `Locked • ${fountain.solved.size}/${fountain.k} blocks (${pct}%) • ${tornFrames} torn skipped`;
-          drawOverlay(vw, vh, corners, true);
-
-          if (done) {
-            onComplete();
+        if (!det.centers) {
+          drawOverlay(vw, vh, guide, det, false);
+          if (!fountain) {
+            statusText.textContent = `v5 [${vw}x${vh} f:${loopCount}] Corners: ${foundCount}/4`;
           }
         } else {
-          drawOverlay(vw, vh, corners, false);
+          // If Auto Mode (0), probe Safe(1), Fast(2), Ultra(3) until one locks!
+          const modesToTry =
+            selMode !== 0
+              ? [selMode]
+              : activeModeId !== 0
+              ? [activeModeId]
+              : [1, 2, 3];
+
+          let res = { status: "rs_fail" };
+          let matchedMode = modesToTry[0];
+          for (const m of modesToTry) {
+            const r = decodeFrameFromRGBA(imgData.data, vw, vh, m, det.centers, true);
+            if (r.status === "ok" || r.status === "torn_frame") {
+              res = r;
+              matchedMode = m;
+              break;
+            }
+          }
+
+          if (res.status === "torn_frame") {
+            tornFrames++;
+            drawOverlay(vw, vh, guide, det, okFrames > 0);
+          } else if (res.status === "ok") {
+            const f = res.frame;
+            if (sessionId !== f.sessionId || activeModeId !== matchedMode) {
+              sessionId = f.sessionId;
+              activeModeId = matchedMode;
+              fountain = new FountainDecoder(f.totalBlocks, f.totalBytes, MODES[matchedMode].blockSize);
+              startTime = performance.now();
+              okFrames = 0;
+              tornFrames = 0;
+              rsFailFrames = 0;
+            }
+            okFrames++;
+            const done = fountain.addDroplet(f.dropletSeed, f.dropletData);
+            const pct = Math.round(fountain.progress * 100);
+            barFill.style.width = pct + "%";
+            const elapsedSec = Math.max(0.1, (performance.now() - startTime) / 1000);
+            const kbps = ((fountain.solved.size * MODES[matchedMode].blockSize) / 1024 / elapsedSec).toFixed(1);
+            speedText.textContent = `${kbps} KB/s`;
+            statusText.textContent = `Mode ${matchedMode} • ${fountain.solved.size}/${fountain.k} (${pct}%) • ${tornFrames} torn`;
+            drawOverlay(vw, vh, guide, det, true);
+
+            if (done) {
+              onComplete();
+            }
+          } else {
+            rsFailFrames++;
+            drawOverlay(vw, vh, guide, det, false);
+            if (!fountain) {
+              statusText.textContent = `v5 [${vw}x${vh}] 4/4 LOCKED • reading... (err:${rsFailFrames})`;
+            }
+          }
         }
       }
       requestAnimationFrame(loop);

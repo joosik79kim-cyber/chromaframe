@@ -1,4 +1,4 @@
-const CACHE_NAME = "chromaframe-pwa-v4";
+const CACHE_NAME = "chromaframe-pwa-v5";
 const ASSETS = ["./", "./index.html", "./chromaframe_core.js", "./manifest.json"];
 
 self.addEventListener("install", (evt) => {
