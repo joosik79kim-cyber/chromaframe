@@ -1,0 +1,422 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#090d16" />
+  <link rel="manifest" href="./manifest.json" />
+  <title>ChromaFrame Receiver</title>
+  <style>
+    :root {
+      --bg: #090d16;
+      --panel: rgba(15, 23, 42, 0.86);
+      --accent: #10b981;
+      --warn: #f59e0b;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      overflow: hidden;
+      height: 100dvh;
+      width: 100vw;
+      display: flex;
+      flex-direction: column;
+    }
+    #stage {
+      position: relative;
+      flex: 1;
+      background: #000;
+      overflow: hidden;
+    }
+    video, #overlay {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }
+    #hudTop {
+      position: absolute;
+      top: 12px;
+      left: 12px;
+      right: 12px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+      z-index: 10;
+      pointer-events: none;
+    }
+    .pill {
+      pointer-events: auto;
+      background: var(--panel);
+      backdrop-filter: blur(8px);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      border-radius: 999px;
+      padding: 6px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    select, button {
+      background: #1e293b;
+      color: var(--text);
+      border: 1px solid rgba(255,255,255,0.18);
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.primary {
+      background: var(--accent);
+      color: #042f2e;
+      border: none;
+    }
+    #hudBottom {
+      position: absolute;
+      bottom: 14px;
+      left: 14px;
+      right: 14px;
+      z-index: 10;
+      background: var(--panel);
+      backdrop-filter: blur(10px);
+      border: 1px solid rgba(255,255,255,0.12);
+      border-radius: 14px;
+      padding: 10px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    #progressWrap {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    #barBg {
+      height: 8px;
+      background: rgba(255,255,255,0.12);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    #barFill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #3b82f6, #10b981);
+      transition: width 0.08s linear;
+    }
+    #stats {
+      font-size: 12px;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+    }
+    #resultModal {
+      position: fixed;
+      inset: 0;
+      background: rgba(9, 13, 22, 0.96);
+      z-index: 30;
+      display: none;
+      flex-direction: column;
+      padding: 16px;
+      gap: 12px;
+    }
+    #resultModal.open { display: flex; }
+    #previewWrap {
+      flex: 1;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: auto;
+      background: #020617;
+      border-radius: 12px;
+      border: 1px solid rgba(255,255,255,0.1);
+    }
+    #previewImg {
+      max-width: 100%;
+      max-height: 100%;
+      object-fit: contain;
+    }
+    .actions {
+      display: flex;
+      gap: 10px;
+      justify-content: center;
+      flex-wrap: wrap;
+    }
+    .actions button {
+      padding: 12px 18px;
+      font-size: 15px;
+    }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <video id="video" playsinline muted autoplay></video>
+    <canvas id="overlay"></canvas>
+
+    <div id="hudTop">
+      <div class="pill">
+        <span>ChromaFrame</span>
+        <select id="modeSelect">
+          <option value="2" selected>Fast (16-Col)</option>
+          <option value="3">Ultra (Notch)</option>
+          <option value="1">Balanced (8-Col)</option>
+        </select>
+      </div>
+      <div class="pill">
+        <button id="startBtn" class="primary">Start Camera</button>
+        <button id="resetBtn">Reset</button>
+      </div>
+    </div>
+
+    <div id="hudBottom">
+      <div id="progressWrap">
+        <div id="stats">
+          <span id="statusText">Align 16:9 barcode inside the green frame</span>
+          <span id="speedText">0.0 KB/s</span>
+        </div>
+        <div id="barBg"><div id="barFill"></div></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="resultModal">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <strong id="resultTitle">Received Image</strong>
+      <button id="closeModalBtn">Scan Next</button>
+    </div>
+    <div id="previewWrap"><img id="previewImg" alt="Received capture" /></div>
+    <div class="actions">
+      <button id="shareBtn" class="primary">Share to Knox Teams</button>
+      <button id="downloadBtn">Save PNG</button>
+    </div>
+  </div>
+
+  <canvas id="workCanvas" style="display:none;"></canvas>
+
+  <script type="module">
+    import {
+      MODES,
+      FountainDecoder,
+      decodeFrameFromRGBA,
+      detectFiducialCorners,
+      unpackCF1,
+    } from "./chromaframe_core.js";
+
+    if ("serviceWorker" in navigator) {
+      navigator.serviceWorker.register("./sw.js").catch(() => {});
+    }
+
+    const video = document.getElementById("video");
+    const overlay = document.getElementById("overlay");
+    const octx = overlay.getContext("2d");
+    const workCanvas = document.getElementById("workCanvas");
+    const wctx = workCanvas.getContext("2d", { willReadFrequently: true });
+
+    const modeSelect = document.getElementById("modeSelect");
+    const startBtn = document.getElementById("startBtn");
+    const resetBtn = document.getElementById("resetBtn");
+    const statusText = document.getElementById("statusText");
+    const speedText = document.getElementById("speedText");
+    const barFill = document.getElementById("barFill");
+    const resultModal = document.getElementById("resultModal");
+    const resultTitle = document.getElementById("resultTitle");
+    const previewImg = document.getElementById("previewImg");
+    const shareBtn = document.getElementById("shareBtn");
+    const downloadBtn = document.getElementById("downloadBtn");
+    const closeModalBtn = document.getElementById("closeModalBtn");
+
+    let running = false;
+    let sessionId = null;
+    let fountain = null;
+    let startTime = 0;
+    let okFrames = 0;
+    let tornFrames = 0;
+    let receivedFiles = [];
+
+    function resetSession() {
+      sessionId = null;
+      fountain = null;
+      startTime = 0;
+      okFrames = 0;
+      tornFrames = 0;
+      barFill.style.width = "0%";
+      speedText.textContent = "0.0 KB/s";
+      statusText.textContent = "Align 16:9 barcode inside the green frame";
+    }
+
+    resetBtn.addEventListener("click", resetSession);
+    modeSelect.addEventListener("change", resetSession);
+
+    closeModalBtn.addEventListener("click", () => {
+      resultModal.classList.remove("open");
+      resetSession();
+    });
+
+    startBtn.addEventListener("click", async () => {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: "environment",
+            width: { ideal: 1920 },
+            height: { ideal: 1080 },
+            frameRate: { ideal: 60 },
+          },
+          audio: false,
+        });
+        video.srcObject = stream;
+        await video.play();
+        running = true;
+        startBtn.textContent = "Scanning...";
+        startBtn.disabled = true;
+        requestAnimationFrame(loop);
+      } catch (err) {
+        statusText.textContent = "Camera error (HTTPS required on mobile): " + err.message;
+      }
+    });
+
+    /**
+     * Computes the centered 16:9 alignment box inside the video frame.
+     * The user aligns the 4 white/black corner fiducials to the 4 green L-brackets.
+     */
+    function getGuideCorners(vw, vh) {
+      const targetAspect = 16 / 9;
+      let bw = vw * 0.84;
+      let bh = bw / targetAspect;
+      if (bh > vh * 0.82) {
+        bh = vh * 0.82;
+        bw = bh * targetAspect;
+      }
+      const x0 = (vw - bw) / 2;
+      const y0 = (vh - bh) / 2;
+      return [
+        [x0, y0],
+        [x0 + bw, y0],
+        [x0 + bw, y0 + bh],
+        [x0, y0 + bh],
+      ];
+    }
+
+    function drawOverlay(vw, vh, corners, locked) {
+      if (overlay.width !== vw || overlay.height !== vh) {
+        overlay.width = vw;
+        overlay.height = vh;
+      }
+      octx.clearRect(0, 0, vw, vh);
+      const [tl, tr, br, bl] = corners;
+      octx.strokeStyle = locked ? "#10b981" : "#f59e0b";
+      octx.lineWidth = 4;
+      octx.beginPath();
+      octx.moveTo(tl[0], tl[1]);
+      octx.lineTo(tr[0], tr[1]);
+      octx.lineTo(br[0], br[1]);
+      octx.lineTo(bl[0], bl[1]);
+      octx.closePath();
+      octx.stroke();
+
+      // Corner markers
+      octx.fillStyle = locked ? "#10b981" : "#f59e0b";
+      for (const [cx, cy] of corners) {
+        octx.fillRect(cx - 8, cy - 8, 16, 16);
+      }
+    }
+
+    async function onComplete() {
+      const cf1 = fountain.reconstruct();
+      try {
+        receivedFiles = await unpackCF1(cf1);
+        if (navigator.vibrate) navigator.vibrate([80, 40, 120]);
+        const first = receivedFiles[0];
+        const blob = new Blob([first.bytes], { type: "image/png" });
+        const url = URL.createObjectURL(blob);
+        previewImg.src = url;
+        const elapsed = ((performance.now() - startTime) / 1000).toFixed(2);
+        const kb = (first.bytes.length / 1024).toFixed(1);
+        resultTitle.textContent = `${first.name} (${kb} KB in ${elapsed}s)`;
+        resultModal.classList.add("open");
+
+        downloadBtn.onclick = () => {
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = first.name;
+          a.click();
+        };
+
+        shareBtn.onclick = async () => {
+          const files = receivedFiles.map((f) => new File([f.bytes], f.name, { type: "image/png" }));
+          if (navigator.canShare && navigator.canShare({ files })) {
+            await navigator.share({ files, title: first.name });
+          } else {
+            downloadBtn.click();
+          }
+        };
+      } catch (e) {
+        statusText.textContent = "Checksum error: " + e.message;
+        resetSession();
+      }
+    }
+
+    function loop() {
+      if (!running) return;
+      if (video.readyState >= 2 && !resultModal.classList.contains("open")) {
+        const vw = video.videoWidth;
+        const vh = video.videoHeight;
+        if (workCanvas.width !== vw || workCanvas.height !== vh) {
+          workCanvas.width = vw;
+          workCanvas.height = vh;
+        }
+        wctx.drawImage(video, 0, 0, vw, vh);
+        const imgData = wctx.getImageData(0, 0, vw, vh);
+        const modeId = parseInt(modeSelect.value, 10);
+
+        // Try automatic 4-corner fiducial tracking first; fall back to guide box
+        const autoCorners = detectFiducialCorners(imgData.data, vw, vh);
+        let corners = autoCorners || getGuideCorners(vw, vh);
+        let res = decodeFrameFromRGBA(imgData.data, vw, vh, modeId, corners);
+        if (res.status !== "ok" && res.status !== "torn_frame" && autoCorners) {
+          corners = getGuideCorners(vw, vh);
+          res = decodeFrameFromRGBA(imgData.data, vw, vh, modeId, corners);
+        }
+
+        if (res.status === "torn_frame") {
+          tornFrames++;
+          drawOverlay(vw, vh, corners, okFrames > 0);
+        } else if (res.status === "ok") {
+          const f = res.frame;
+          if (sessionId !== f.sessionId) {
+            sessionId = f.sessionId;
+            fountain = new FountainDecoder(f.totalBlocks, f.totalBytes, MODES[modeId].blockSize);
+            startTime = performance.now();
+            okFrames = 0;
+            tornFrames = 0;
+          }
+          okFrames++;
+          const done = fountain.addDroplet(f.dropletSeed, f.dropletData);
+          const pct = Math.round(fountain.progress * 100);
+          barFill.style.width = pct + "%";
+          const elapsedSec = Math.max(0.1, (performance.now() - startTime) / 1000);
+          const kbps = ((fountain.solved.size * MODES[modeId].blockSize) / 1024 / elapsedSec).toFixed(1);
+          speedText.textContent = `${kbps} KB/s`;
+          statusText.textContent = `Locked • ${fountain.solved.size}/${fountain.k} blocks (${pct}%) • ${tornFrames} torn skipped`;
+          drawOverlay(vw, vh, corners, true);
+
+          if (done) {
+            onComplete();
+          }
+        } else {
+          drawOverlay(vw, vh, corners, false);
+        }
+      }
+      requestAnimationFrame(loop);
+    }
+  </script>
+</body>
+</html>

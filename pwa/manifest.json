@@ -1,0 +1,10 @@
+{
+  "name": "ChromaFrame Receiver",
+  "short_name": "ChromaFrame",
+  "description": "Offline widescreen optical barcode receiver for PC-to-phone image transfer.",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "orientation": "landscape",
+  "background_color": "#090d16",
+  "theme_color": "#090d16"
+}
